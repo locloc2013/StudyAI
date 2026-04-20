@@ -1,0 +1,466 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  Send, 
+  Image as ImageIcon, 
+  Mic, 
+  History, 
+  LogOut, 
+  Plus, 
+  Trash2,
+  LogIn, 
+  UserPlus,
+  ArrowLeft,
+  CheckCircle2,
+  AlertCircle,
+  Menu,
+  X,
+  Info
+} from 'lucide-react';
+
+const apiKey = ""; // API key được môi trường cung cấp
+
+const App = () => {
+  // State quản lý tin nhắn và UI
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState("");
+  const [isTyping, setIsTyping] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [history, setHistory] = useState([]);
+  const [user, setUser] = useState(null);
+  const [imageFile, setImageFile] = useState(null);
+  const [imagePreview, setImagePreview] = useState(null);
+  const [currentSessionId, setCurrentSessionId] = useState(Date.now());
+  const [errorMessage, setErrorMessage] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+
+  // State quản lý Form Đăng nhập/Đăng ký
+  const [authMode, setAuthMode] = useState('login'); 
+  const [formData, setFormData] = useState({
+    fullName: '',
+    username: '',
+    password: ''
+  });
+
+  const chatEndRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  // Nhúng MathJax để hiển thị công thức toán học
+  useEffect(() => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js";
+    script.async = true;
+    document.head.appendChild(script);
+
+    window.MathJax = {
+      tex: {
+        inlineMath: [['$', '$'], ['\\(', '\\)']],
+        displayMath: [['$$', '$$'], ['\\[', '\\]']]
+      }
+    };
+
+    return () => {
+      if (document.head.contains(script)) {
+        document.head.removeChild(script);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (window.MathJax && window.MathJax.typeset) {
+      window.MathJax.typeset();
+    }
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isTyping]);
+
+  useEffect(() => {
+    try {
+      const savedHistory = localStorage.getItem('study_ai_history');
+      if (savedHistory) setHistory(JSON.parse(savedHistory));
+    } catch (e) {
+      console.error("Lỗi tải lịch sử:", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('study_ai_history', JSON.stringify(history));
+  }, [history]);
+
+  const handleInputChange = (e) => {
+    const { name, value } = e.target;
+    setFormData(prev => ({ ...prev, [name]: value }));
+  };
+
+  const pcmToWav = (pcmBase64) => {
+    const binaryString = window.atob(pcmBase64);
+    const len = binaryString.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binaryString.charCodeAt(i);
+    }
+    const sampleRate = 24000;
+    const wavHeader = new ArrayBuffer(44);
+    const view = new DataView(wavHeader);
+    const writeString = (offset, string) => {
+      for (let i = 0; i < string.length; i++) {
+        view.setUint8(offset + i, string.charCodeAt(i));
+      }
+    };
+    writeString(0, 'RIFF');
+    view.setUint32(4, 36 + len, true);
+    writeString(8, 'WAVE');
+    writeString(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeString(36, 'data');
+    view.setUint32(40, len, true);
+    const blob = new Blob([wavHeader, bytes], { type: 'audio/wav' });
+    return URL.createObjectURL(blob);
+  };
+
+  const playLoginSuccessSound = async () => {
+    try {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: "Say as a cute 5-year-old child: Chúc mừng cậu đã đăng nhập thành công!" }] }],
+          generationConfig: {
+            responseModalities: ["AUDIO"],
+            speechConfig: { 
+              voiceConfig: { 
+                prebuiltVoiceConfig: { 
+                  voiceName: "Puck" 
+                } 
+              } 
+            }
+          }
+        })
+      });
+      const data = await response.json();
+      const base64Audio = data.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (base64Audio) {
+        const audioUrl = pcmToWav(base64Audio);
+        const audio = new Audio(audioUrl);
+        await audio.play();
+      }
+    } catch (err) {
+      console.error("Lỗi phát âm thanh đăng nhập:", err);
+    }
+  };
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMessage("");
+    setSuccessMessage("");
+    const accounts = JSON.parse(localStorage.getItem('study_ai_accounts') || "[]");
+
+    if (authMode === 'signup') {
+      if (!formData.fullName || !formData.username || !formData.password) {
+        setErrorMessage("Vui lòng điền đầy đủ thông tin để đăng ký! ⚠️");
+        return;
+      }
+      const exists = accounts.find(acc => acc.username === formData.username);
+      if (exists) {
+        setErrorMessage("Tên tài khoản này đã tồn tại! ⚠️");
+        return;
+      }
+      const newAccount = { fullName: formData.fullName, username: formData.username, password: formData.password };
+      accounts.push(newAccount);
+      localStorage.setItem('study_ai_accounts', JSON.stringify(accounts));
+      setSuccessMessage("Đăng ký thành công! Chào mừng bạn ✨");
+      setTimeout(() => {
+        setAuthMode('login');
+        setFormData({ ...formData, password: '' });
+        setSuccessMessage("");
+      }, 1200);
+    } else {
+      const account = accounts.find(acc => acc.username === formData.username && acc.password === formData.password);
+      if (account) {
+        playLoginSuccessSound(); // Giọng đọc ngắn gọn như yêu cầu
+        setUser({ name: account.fullName, username: account.username, photo: "🌸" });
+        startNewChat(account.fullName);
+      } else {
+        setErrorMessage("Tài khoản hoặc mật khẩu không đúng! ❌");
+      }
+    }
+  };
+
+  const handleLogout = () => {
+    setUser(null);
+    setMessages([]);
+    setImagePreview(null);
+    setFormData({ fullName: '', username: '', password: '' });
+    setAuthMode('login');
+  };
+
+  const startNewChat = (name = null) => {
+    const currentUserName = name || user?.name || "Bạn";
+    if (messages.length > 1) {
+      const newHistoryItem = {
+        id: currentSessionId,
+        title: messages[1]?.text ? messages[1].text.substring(0, 30) + "..." : "Bài học mới 🌿",
+        messages: [...messages]
+      };
+      setHistory(prev => [newHistoryItem, ...prev.filter(h => h.id !== currentSessionId)]);
+    }
+    setCurrentSessionId(Date.now());
+    setImagePreview(null);
+    setErrorMessage("");
+    // Tin nhắn văn bản đầy đủ nội dung
+    setMessages([{
+      role: 'ai',
+      text: `Chào ${currentUserName} yêu! Tớ là StudyAI đây 🧸. Tớ có thể giải tất cả các môn: Toán, Văn, Sử, Địa, Anh, Lý, Hóa... 📚\n\nBạn cần tớ hỗ trợ bài tập nào nhỉ? 🌸🍃`,
+      timestamp: new Date().toLocaleTimeString()
+    }]);
+  };
+
+  const loadHistory = (item) => {
+    setMessages(item.messages);
+    setCurrentSessionId(item.id);
+  };
+
+  const callGemini = async (prompt, base64Image = null) => {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+      const payload = {
+        contents: [{
+          parts: [{ text: prompt }, ...(base64Image ? [{ inlineData: { mimeType: "image/png", data: base64Image } }] : [])]
+        }],
+        systemInstruction: {
+          parts: [{ text: `Bạn là StudyAI, một trợ lý học tập đa năng cho ${user?.name}. 
+          Nhiệm vụ: Giải đáp MỌI môn học (Toán, Văn, Anh, Lý, Hóa, Sinh, Sử, Địa, Tin học...). 
+          Phong cách: Thân thiện, khích lệ, dùng icon tươi sáng (🌸, 🌿, 🧸). Giải thích chi tiết và dễ hiểu.` }]
+        }
+      };
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await response.json();
+      return data.candidates?.[0]?.content?.parts?.[0]?.text || "Tớ chưa nghĩ ra, bạn hỏi lại nhé! 🌸";
+    } catch (error) { return "Lỗi kết nối rồi bạn ơi! 🌿"; }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!input.trim() && !imagePreview) return;
+    const userMsg = { role: 'user', text: input, image: imagePreview, timestamp: new Date().toLocaleTimeString() };
+    setMessages(prev => [...prev, userMsg]);
+    const currentInput = input;
+    const currentImg = imageFile;
+    setInput(""); setImagePreview(null); setIsTyping(true);
+    const res = await callGemini(currentInput, currentImg);
+    setMessages(prev => [...prev, { role: 'ai', text: res, timestamp: new Date().toLocaleTimeString() }]);
+    setIsTyping(false);
+  };
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-[#F0FFF4] flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-[3rem] shadow-[0_20px_60px_rgba(74,222,128,0.15)] p-10 text-center border-4 border-white relative overflow-hidden animate-in fade-in zoom-in duration-500">
+          <div className="absolute -top-12 -right-12 w-40 h-40 bg-[#FFF5F7] rounded-full blur-3xl opacity-80"></div>
+          <div className="absolute -bottom-12 -left-12 w-40 h-40 bg-[#F0FDF4] rounded-full blur-3xl opacity-80"></div>
+          <div className="relative z-10">
+            <div className="w-20 h-20 bg-gradient-to-tr from-[#4ADE80] to-[#2DD4BF] rounded-[2rem] mx-auto flex items-center justify-center text-4xl shadow-xl shadow-green-100 mb-6 rotate-3">🧸</div>
+            <h1 className="text-3xl font-black text-[#1F2937] mb-2 tracking-tight">StudyAI</h1>
+            <p className="text-[#9CA3AF] mb-8 font-bold text-sm tracking-wide uppercase">TRỢ LÝ HỌC TẬP THÔNG MINH ✨</p>
+            <form onSubmit={handleAuthSubmit} className="space-y-4">
+              {authMode === 'signup' && (
+                <div className="text-left animate-in slide-in-from-top-2">
+                  <label className="text-[11px] font-black text-[#10B981] ml-4 mb-1 block uppercase tracking-wider">Họ và tên của bạn</label>
+                  <input type="text" name="fullName" value={formData.fullName} onChange={handleInputChange} placeholder="VD: Nguyễn Mai Lan" className="w-full bg-[#F9FAFB] border-2 border-transparent focus:border-[#4ADE80] focus:bg-white rounded-2xl px-6 py-4 outline-none text-sm font-bold transition-all placeholder:text-gray-300" />
+                </div>
+              )}
+              <div className="text-left">
+                <label className="text-[11px] font-black text-[#10B981] ml-4 mb-1 block uppercase tracking-wider">Tên tài khoản</label>
+                <input type="text" name="username" value={formData.username} onChange={handleInputChange} placeholder="Username" className="w-full bg-[#F9FAFB] border-2 border-transparent focus:border-[#4ADE80] focus:bg-white rounded-2xl px-6 py-4 outline-none text-sm font-bold transition-all placeholder:text-gray-300" />
+              </div>
+              <div className="text-left">
+                <label className="text-[11px] font-black text-[#10B981] ml-4 mb-1 block uppercase tracking-wider">Mật khẩu bí mật</label>
+                <input type="password" name="password" value={formData.password} onChange={handleInputChange} placeholder="••••••••" className="w-full bg-[#F9FAFB] border-2 border-transparent focus:border-[#4ADE80] focus:bg-white rounded-2xl px-6 py-4 outline-none text-sm font-bold transition-all placeholder:text-gray-300" />
+              </div>
+              {errorMessage && <p className="text-[#EF4444] text-xs font-bold mt-2 animate-bounce">⚠️ {errorMessage}</p>}
+              {successMessage && <div className="p-3 bg-green-50 rounded-2xl border border-green-200 animate-pulse mt-2"><p className="text-[#10B981] text-xs font-bold flex items-center justify-center gap-1"><CheckCircle2 size={14}/> {successMessage}</p></div>}
+              <button type="submit" className="w-full bg-[#1F2937] hover:bg-black text-white py-5 px-6 rounded-[1.5rem] font-black text-sm transition-all shadow-2xl mt-6 flex items-center justify-center gap-3 group active:scale-95">
+                {authMode === 'login' ? <LogIn size={20} className="text-green-400"/> : <UserPlus size={20} className="text-pink-400"/>}
+                {authMode === 'login' ? 'VÀO HỌC NGAY' : 'TẠO TÀI KHOẢN'}
+              </button>
+            </form>
+            <div className="mt-8 pt-8 border-t border-gray-100">
+              {authMode === 'login' ? (
+                <p className="text-sm text-gray-400 font-medium">Chưa có tài khoản? <button onClick={() => {setAuthMode('signup'); setErrorMessage("");}} className="text-[#10B981] font-black hover:underline underline-offset-4">Đăng ký ngay</button></p>
+              ) : (
+                <button onClick={() => {setAuthMode('login'); setErrorMessage("");}} className="flex items-center gap-2 mx-auto text-sm text-gray-400 font-black hover:text-[#10B981] transition-colors"><ArrowLeft size={16} /> Quay lại Đăng nhập</button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-screen bg-[#F0FFF4] overflow-hidden font-sans">
+      {/* Sidebar */}
+      <div className={`${isSidebarOpen ? 'w-80' : 'w-0 overflow-hidden'} bg-white border-r border-[#ECFDF5] transition-all duration-300 ease-in-out flex flex-col relative`}>
+        <div className="p-8 border-b border-[#F0FDF4] flex items-center justify-between">
+          <h2 className="text-2xl font-black text-[#059669] flex items-center gap-2 italic">StudyAI <span className="not-italic">🍃</span></h2>
+          <button onClick={() => startNewChat()} className="p-2.5 bg-[#F0FDF4] hover:bg-[#DCFCE7] rounded-2xl transition-all text-[#059669] shadow-sm"><Plus size={22} /></button>
+        </div>
+        <div className="flex-1 overflow-y-auto p-5 space-y-3">
+          <div className="text-[10px] font-black text-[#A7F3D0] uppercase tracking-[0.2em] px-3 mb-2">Nhật ký bài học 📖</div>
+          {history.length === 0 && <div className="text-center py-10 text-gray-300 font-bold text-xs italic">Cùng tạo kỷ niệm học tập nào! 🌷</div>}
+          {history.map((item) => (
+            <button key={item.id} onClick={() => loadHistory(item)} className={`w-full text-left p-4 rounded-2xl transition-all flex items-center gap-3 border-2 ${currentSessionId === item.id ? 'bg-[#F0FDF4] border-[#4ADE80] text-[#065F46] shadow-md' : 'bg-transparent border-transparent hover:bg-[#F9FAFB] text-gray-500'}`}>
+              <History size={16} className="shrink-0" />
+              <span className="truncate text-sm font-bold">{item.title}</span>
+            </button>
+          ))}
+        </div>
+        <div className="p-6 border-t border-[#F0FDF4]">
+          <div className="flex items-center gap-3 p-3 bg-[#FFF5F7] rounded-[1.5rem] border-2 border-white shadow-sm overflow-hidden">
+            <div className="w-10 h-10 bg-white rounded-xl flex items-center justify-center text-xl shadow-sm border border-pink-100 shrink-0">🌸</div>
+            <div className="flex-1 overflow-hidden">
+              <p className="text-sm font-black text-gray-700 truncate uppercase tracking-tight">{user.name}</p>
+            </div>
+            <button onClick={handleLogout} className="p-2 text-gray-400 hover:text-red-500 transition-colors"><LogOut size={18} /></button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Chat Area */}
+      <div className="flex-1 flex flex-col bg-white relative">
+        <header className="h-16 flex items-center justify-between px-6 border-b border-[#F0FDF4] bg-white/90 sticky top-0 z-10 backdrop-blur-md">
+          <div className="flex items-center gap-4">
+            <button 
+              onClick={() => setIsSidebarOpen(!isSidebarOpen)} 
+              className="p-2 hover:bg-[#F0FDF4] rounded-xl text-[#059669] transition-colors"
+            >
+              {isSidebarOpen ? <X size={24} /> : <Menu size={24} />}
+            </button>
+            <div className="flex flex-col">
+              <h1 className="text-lg font-black text-[#065F46] tracking-tight">StudyAI Chat</h1>
+              <p className="text-[9px] font-bold text-green-400 flex items-center gap-1 uppercase tracking-widest leading-none">
+                <span className="w-1.5 h-1.5 bg-green-400 rounded-full animate-pulse"></span> {user.name} online
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-4 items-center">
+             <div className="hidden sm:flex gap-3 text-lg">
+                {["🍀", "🎀", "⭐", "🌈"].map((f, i) => <span key={i} className="hover:scale-125 transition-transform cursor-default">{f}</span>)}
+             </div>
+             <button onClick={() => startNewChat()} className="sm:hidden p-2 bg-[#F0FDF4] text-[#059669] rounded-xl"><Plus size={20}/></button>
+          </div>
+        </header>
+
+        <div className="flex-1 overflow-y-auto px-4 md:px-[10%] lg:px-[15%] py-8 space-y-6 scroll-smooth bg-[#FBFEFD]">
+          {messages.map((msg, idx) => (
+            <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-in slide-in-from-bottom-2 duration-300`}>
+              <div className={`flex gap-3 max-w-full sm:max-w-[85%] md:max-w-[75%] ${msg.role === 'user' ? 'flex-row-reverse' : ''}`}>
+                <div className={`w-10 h-10 rounded-2xl flex items-center justify-center text-xl shrink-0 shadow-sm border-2 border-white ${msg.role === 'user' ? 'bg-[#FFF5F7] text-pink-500' : 'bg-[#F0FDF4] text-green-500'}`}>
+                  {msg.role === 'user' ? '🌸' : '🧸'}
+                </div>
+                <div className={`flex flex-col gap-1.5 ${msg.role === 'user' ? 'items-end' : 'items-start'}`}>
+                  <div className={`p-4 md:p-5 rounded-[1.8rem] shadow-sm border ${
+                    msg.role === 'user' 
+                      ? 'bg-[#1F2937] text-white border-gray-700 rounded-tr-none' 
+                      : 'bg-white border-[#E2E8F0] text-[#1F2937] rounded-tl-none'
+                  }`}>
+                    {msg.image && <img src={msg.image} alt="User upload" className="max-w-full rounded-xl mb-3 border-2 border-white shadow-sm" />}
+                    <div className="whitespace-pre-wrap leading-relaxed text-[15px] md:text-[16px] mathjax-content">{msg.text}</div>
+                  </div>
+                  <span className="text-[9px] text-gray-400 font-black px-2 uppercase tracking-tight">{msg.timestamp}</span>
+                </div>
+              </div>
+            </div>
+          ))}
+          {isTyping && (
+            <div className="flex gap-3 animate-pulse">
+              <div className="w-10 h-10 rounded-2xl bg-[#F0FDF4] flex items-center justify-center text-xl border-2 border-white">🧸</div>
+              <div className="bg-white border border-[#E2E8F0] p-4 rounded-[1.8rem] rounded-tl-none shadow-sm flex gap-1 items-center">
+                {[0, 1, 2].map(i => <div key={i} className="w-1.5 h-1.5 bg-[#4ADE80] rounded-full animate-bounce" style={{animationDelay: `${i*0.1}s`}}></div>)}
+              </div>
+            </div>
+          )}
+          <div ref={chatEndRef} />
+        </div>
+
+        <div className="p-4 md:p-6 bg-white border-t border-[#F0FDF4]">
+          <div className="max-w-6xl mx-auto">
+            <form onSubmit={handleSubmit} className="flex items-center gap-2 bg-[#F9FAFB] p-1.5 rounded-[2.5rem] border-2 border-[#E5E7EB] focus-within:border-[#4ADE80] focus-within:bg-white transition-all shadow-sm">
+              <button type="button" onClick={() => fileInputRef.current.click()} className="p-3 text-gray-400 hover:text-[#10B981] hover:bg-white rounded-full transition-all"><ImageIcon size={22} /></button>
+              <input type="file" ref={fileInputRef} className="hidden" accept="image/*" onChange={(e) => {
+                const file = e.target.files[0];
+                if (file) {
+                  const reader = new FileReader();
+                  reader.onloadend = () => { setImagePreview(reader.result); setImageFile(reader.result.split(',')[1]); };
+                  reader.readAsDataURL(file);
+                }
+              }} />
+              <button type="button" onClick={() => {
+                const sr = window.SpeechRecognition || window.webkitSpeechRecognition;
+                if (sr) {
+                  const r = new sr(); r.lang = 'vi-VN';
+                  r.onstart = () => setIsListening(true);
+                  r.onend = () => setIsListening(false);
+                  r.onresult = (e) => setInput(e.results[0][0].transcript);
+                  r.start();
+                }
+              }} className={`p-3 rounded-full transition-all ${isListening ? 'bg-red-500 text-white animate-pulse' : 'text-gray-400 hover:text-[#10B981] hover:bg-white'}`}><Mic size={22} /></button>
+              
+              <input value={input} onChange={(e) => setInput(e.target.value)} placeholder={`Nhắn StudyAI nhé...`} className="flex-1 bg-transparent border-none focus:ring-0 text-gray-700 py-3 px-2 font-medium text-sm md:text-base placeholder:text-gray-400" />
+              
+              <button type="submit" disabled={!input.trim() && !imagePreview} className="p-3.5 bg-[#10B981] text-white rounded-full transition-all shadow-lg hover:bg-[#059669] disabled:opacity-30 disabled:scale-95 group shrink-0">
+                <Send size={20} className="group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+              </button>
+            </form>
+            
+            {imagePreview && (
+              <div className="mt-3 relative w-fit">
+                <img src={imagePreview} className="w-20 h-20 object-cover rounded-xl border-2 border-[#4ADE80] shadow-md" />
+                <button onClick={() => {setImagePreview(null); setImageFile(null);}} className="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 shadow-md border-2 border-white"><Trash2 size={12} /></button>
+              </div>
+            )}
+
+            {/* Footer with Disclaimer */}
+            <div className="mt-4 flex flex-col items-center justify-center gap-1.5">
+              <div className="flex items-center gap-2 text-gray-300">
+                <AlertCircle size={10} />
+                <p className="text-[10px] font-bold uppercase tracking-widest">StudyAI v2.0 - Personalized Greeting</p>
+              </div>
+              <div className="flex items-center gap-1.5 text-gray-400/60">
+                <Info size={12} className="shrink-0" />
+                <p className="text-[11px] font-bold tracking-tight">StudyAI có thể mắc sai sót. Hãy kiểm chứng thông tin</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <style dangerouslySetInnerHTML={{ __html: `
+        @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes zoom-in { from { transform: scale(0.98); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+        @keyframes slide-in-from-bottom-2 { from { transform: translateY(0.5rem); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        .animate-in { animation-fill-mode: forwards; }
+        .fade-in { animation-name: fade-in; }
+        .zoom-in { animation-name: zoom-in; }
+        .slide-in-from-bottom-2 { animation-name: slide-in-from-bottom-2; }
+        input:focus { outline: none; }
+        ::-webkit-scrollbar { width: 5px; }
+        ::-webkit-scrollbar-thumb { background: #E2E8F0; border-radius: 10px; }
+        ::-webkit-scrollbar-thumb:hover { background: #CBD5E0; }
+        .mathjax-content { overflow-x: auto; scrollbar-width: none; }
+        .mathjax-content::-webkit-scrollbar { display: none; }
+      `}} />
+    </div>
+  );
+};
+
+export default App;
